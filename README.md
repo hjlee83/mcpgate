@@ -2,165 +2,151 @@
 
 **English** | [한국어](README.ko.md)
 
-`mcpgate` puts a single MCP endpoint (`/mcp`) in front of multiple MCP servers, so clients connect once instead of managing every upstream separately. It enforces per-route tool filtering (`allowed_tools` and `denied_tools`), provides built-in Google SSO with `allowed_emails` and Dynamic Client Registration (DCR), and ships as a single Rust binary for local, VPS, and hybrid setups.
+Connect all your MCP servers (GitHub, local PC, VPS, internal HTTP/Unix tools) to Gemini or Claude through **one HTTPS endpoint (`/mcp`)** with **1-click Google login**.
 
-## Option 1: Set up with an AI Agent (Easiest)
+![mcpgate overview](docs/assets/mcpgate-overview.png)
 
-Give [docs/SETUP_FOR_AGENT.md](docs/SETUP_FOR_AGENT.md) to Claude Code, Gemini CLI, or Antigravity. The agent follows the checklist to install `mcpgate`, print your exact Google OAuth Redirect URI, configure `mcpgate.toml`, store credentials in a `chmod 600` env file, and verify `/healthz` and OAuth discovery metadata.
+## Why mcpgate?
 
-## Option 2: 3-Step Quickstart (Gemini / Claude Custom Connector)
+| Benefit | How it works |
+|---|---|
+| **Fixed 2-Tool Token Budget** | No matter how many MCP servers or dozens of tools you connect, `/mcp` exposes only `search_tools` and `call_tool` to the AI client — keeping tool-schema token overhead tiny and constant. |
+| **Speed (Rust Single Binary)** | No Docker or Node/Python runtime required. Raw JSON passthrough, shared HTTP connection pooling, and precomputed prefix search add minimal overhead. |
+| **Scalability & Isolation** | Mix `http`, `unix`, and local `stdio` servers behind one URL, add or remove routes at runtime via `POST /admin/routes` without restarting, and isolate failing upstreams as `degraded` without taking down the rest. |
+| **Security by Default** | Google SSO with mandatory `allowed_emails`, stateless DCR with PKCE `S256`, per-route `allowed_tools`/`denied_tools` filtering, and `#![forbid(unsafe_code)]`. |
 
-### Step 1: Install the binary
+## 1-Prompt Setup with Your AI Agent (Recommended)
 
-Linux and macOS (`x86_64` or `arm64`). The installer verifies the `.sha256` checksum before installing and writes nothing if verification fails.
+Paste this prompt into **Claude Code**, **Gemini CLI**, or **Antigravity**:
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/hjlee83/mcpgate/main/scripts/install.sh | sh
+```text
+Read https://raw.githubusercontent.com/hjlee83/mcpgate/main/docs/SETUP_FOR_AGENT.md and set up mcpgate on this machine with Google SSO.
 ```
 
-Optional env overrides: `MCPGATE_VERSION` (default: `latest`) and `MCPGATE_INSTALL_DIR` (default: `/usr/local/bin` when writable, otherwise `$HOME/.local/bin`).
+The agent installs the single binary, configures `mcpgate.toml`, stores credentials in a `chmod 600` env file, verifies `/healthz` and OAuth discovery, and prints your exact Google OAuth Redirect URI.
 
-To build from source instead (Rust 1.85+):
+**All you do manually:**
 
-```sh
-cargo install --path .
-```
+1. Paste that 1 Redirect URI into **Google Cloud Console**.
+2. Enter `https://<your-domain>/mcp` in **Gemini** or **Claude**.
 
-Docker is optional; see [Docker (optional)](#docker-optional) below.
+## Manual Setup (4 Steps)
 
-### Step 2: Configure Google SSO and start `mcpgate`
+1. **Install the single binary** (Linux/macOS, `x86_64` or `arm64`; verifies `.sha256` before installing):
 
-Generate a `vps-oauth` starter config and a signing secret:
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/hjlee83/mcpgate/main/scripts/install.sh | sh
+   ```
 
-```sh
-mcpgate init --preset vps-oauth
-```
+2. **Generate starter config and expose HTTPS**:
 
-1. Edit `mcpgate.toml`:
-   - Set `server.public_url` to your HTTPS address (for example `https://gateway.example.com`).
-   - Set `allowed_emails` to the Google account(s) allowed to connect.
-   - If you run behind a TLS proxy such as Caddy, set `server.host = "127.0.0.1"` so the plain HTTP port is not exposed directly.
-2. In **Google Cloud Console** -> **APIs & Services** -> **Credentials** -> **OAuth 2.0 Client ID** (**Web application**), add this **Authorized redirect URI**:
+   ```sh
+   mcpgate init --preset vps-oauth
+   ```
+
+   Put Caddy in front of `127.0.0.1:8443` (with `server.host = "127.0.0.1"`), or pass `--tunnel tailscale` to `mcpgate serve` if you have no domain.
+
+3. **Configure Google SSO and start the gateway**:
+
+   In **Google Cloud Console** -> **Credentials** -> **OAuth 2.0 Client ID** (**Web application**), register:
 
    ```text
    https://<your-domain>/oauth/callback/google
    ```
 
-3. Store the credentials in a `chmod 600` env file and load them (never commit or print them):
+   Set `server.public_url = "https://<your-domain>"` and `allowed_emails = ["you@example.com"]` in `mcpgate.toml`, export the credentials (store them in a `chmod 600` env file), and run `mcpgate serve`:
 
    ```sh
    export MCPGATE_GOOGLE_CLIENT_ID='<from Google Cloud Console>'
    export MCPGATE_GOOGLE_CLIENT_SECRET='<from Google Cloud Console>'
    export MCPGATE_OAUTH_SIGNING_SECRET='<printed by init>'
-   ```
-
-4. Start the gateway:
-
-   ```sh
    mcpgate serve -c mcpgate.toml
    ```
 
-   Without your own domain, pass `--tunnel tailscale` (requires Tailscale with Funnel enabled) to expose `server.port` on an `https://*.ts.net` URL. Set `server.public_url` to the printed URL and restart so OAuth clients receive the matching issuer and redirect URI.
+4. **Connect from Gemini or Claude**:
 
-Verify that discovery responds:
+   Add `https://<your-domain>/mcp` as a custom MCP connector (no Client ID or Secret needed thanks to DCR) and sign in with Google.
 
-```sh
-curl -s https://<your-domain>/healthz
-curl -s https://<your-domain>/.well-known/oauth-authorization-server
-```
+## Adding MCP Servers
 
-### Step 3: Connect from Gemini or Claude
-
-Open your custom MCP connector settings in Gemini (`gemini.google.com`) or Claude and enter only the **MCP Server URL**:
-
-```text
-https://<your-domain>/mcp
-```
-
-Because DCR is enabled by default (`registration_enabled = true`), you do not need to copy a Client ID or Client Secret into the client. Sign in with an email listed in `allowed_emails` when prompted.
-
-## Adding MCP servers
-
-### Static config (`mcpgate.toml`)
-
-Add `[routes.<name>]` tables using `http`, `stdio`, or `unix` transport. Values support `${NAME}` and `${NAME:-fallback}` environment variable expansion.
+Add `[routes.<name>]` entries to `mcpgate.toml` (`${NAME}` and `${NAME:-fallback}` env expansion supported):
 
 ```toml
-[routes.search]
+[routes.github]
 transport = "http"
-url = "https://search.example.com/mcp"
-allowed_tools = ["search", "fetch"]   # globs; omit to allow all not denied
-denied_tools = ["shell_*"]            # always rejected
-timeout_ms = 30000
+url = "https://github-mcp.example.com/mcp"
+allowed_tools = ["search_*", "get_*", "list_*"]
 
-[routes.local_fs]
-transport = "unix"
-socket = "/run/mcpgate/files.sock"
-path = "/mcp"
-allowed_tools = ["read_*", "list_*"]
-denied_tools = ["write_*"]
-optional = true                       # keep gateway healthy when offline
-
-[routes.echo]
+[routes.local]
 transport = "stdio"
 command = "npx"
-args = ["-y", "@modelcontextprotocol/server-everything"]
-allowed_tools = ["echo", "ping"]
+args = ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/workspace"]
+denied_tools = ["delete_*", "write_*"]
+optional = true
 ```
 
-Clients can call each route directly at `POST /{route}` or use the single `POST /mcp` endpoint, which exposes `search_tools(query, service?, limit?)` and `call_tool(tool_name, arguments?)` with qualified names such as `local_fs__read_file`. Reserved route names are `mcp`, `admin`, and `healthz`; names may use ASCII letters, digits, `-`, and `_`, and cannot contain `__`.
+Add or remove `http`/`unix` routes at runtime without restarting via `POST /admin/routes` (when `MCPGATE_ADMIN_TOKEN` is set). See [skills/mcpgate-setup/SKILL.md](skills/mcpgate-setup/SKILL.md) for the full agent workflow.
 
-### Runtime routes (Admin API)
+## Deep Dive & Reference
 
-Set `MCPGATE_ADMIN_TOKEN` to enable `/admin/*` (separate from `[auth]`; returns `404` when unset):
+<details>
+<summary>Security Model (How mcpgate protects your machine)</summary>
 
-```sh
-export MCPGATE_ADMIN_TOKEN="$(openssl rand -hex 32)"
-ADMIN="Authorization: Bearer $MCPGATE_ADMIN_TOKEN"
+### Authentication & Access Control
 
-curl -s -H "$ADMIN" http://127.0.0.1:8787/admin/routes
+- **Verified Google SSO**: Enforces PKCE `S256`, short-lived HMAC-signed `state` nonces, `email_verified == true`, and case-insensitive `allowed_emails` matching re-checked on every request and token refresh.
+- **Stateless DCR (RFC 7591)**: `POST /oauth/register` signs client metadata with HMAC-SHA256 derived from `MCPGATE_OAUTH_SIGNING_SECRET`, avoiding database or memory-exhaustion DoS. Set `registration_enabled = false` for a static `client_id`, or `allowed_redirect_uris` for an exact allow-list.
+- **Rotating Refresh Tokens & Revocation**: Issues 30-day refresh tokens that rotate atomically on use, rejecting concurrent reuse. Supports RFC 7009 revocation at `POST /oauth/revoke`.
+- **Loopback Enforcement**: `auth.mode = "none"` is rejected on non-loopback bind addresses and whenever `--tunnel` is set.
 
-curl -s -X POST -H "$ADMIN" -H "Content-Type: application/json" \
-  -d '{"name":"docs","transport":"http","url":"https://docs.example.com/mcp","allowed_tools":["read_*"]}' \
-  http://127.0.0.1:8787/admin/routes
+### Tool & Request Guardrails
 
-curl -s -H "$ADMIN" http://127.0.0.1:8787/admin/routes/docs/health
-curl -s -X DELETE -H "$ADMIN" http://127.0.0.1:8787/admin/routes/docs
-```
+- **Per-Route Tool Filtering**: `allowed_tools` and `denied_tools` globs are enforced on both `tools/list` and `tools/call` before forwarding to any upstream.
+- **Host & Origin Validation**: Checks `Host` (`421`) and `Origin` (`403`) on every path, including `/healthz`, `/mcp`, and `/admin/*`.
+- **SSRF & Redirect Protection**: `HttpTransport` blocks 3xx redirects automatically to prevent SSRF and Authorization-header leakage.
+- **Response Size Cap**: Upstream responses are capped at `8 MiB` by default (`DEFAULT_MAX_RESPONSE_BYTES`).
+- **Audit Log Sanitization**: Structured audit JSON escapes control characters and Unicode line/paragraph separators to keep events single-line and neutralize log injection.
+- **Child Process Env Isolation**: `stdio` child processes start with a cleared environment (`env_clear()`), stripping host secret env vars before passing only safe defaults and explicit route env entries.
+- **No Secrets in TOML & Memory Safety**: Credentials are read only from environment variables, and the crate compiles with `#![forbid(unsafe_code)]`.
 
-Runtime routes accept `http` and `unix` only (`stdio` is refused), take effect immediately, and live in memory only. A restart reloads `mcpgate.toml`. See [skills/mcpgate-setup/SKILL.md](skills/mcpgate-setup/SKILL.md) for the full agent workflow.
+Out of scope: TLS termination (use Caddy or a tunnel) and token-level rate limiting.
 
-## Auth modes
+</details>
+
+<details>
+<summary>Other Auth Modes, CLI Reference & Optional Docker</summary>
+
+### Auth Modes
 
 | Mode | Preset / Example | Summary |
 |---|---|---|
-| `none` | `local` (`examples/local.toml`) | No auth. Loopback only (`127.0.0.1`, `::1`, `localhost`); rejected with `--tunnel`. |
-| `bearer` | `vps`, `hybrid` (`examples/hybrid.toml`) | Static Bearer token from `token_env` (presets use `MCPGATE_TOKEN`), compared in constant time. |
-| `oauth` | `examples/vps.toml` | External OIDC provider. Validates RS256 tokens via JWKS and optional `allowed_emails`. |
-| `builtin_oauth` | `vps-oauth` | Built-in OAuth 2.1 with Google SSO, PKCE S256, RFC 7591 DCR, and required `allowed_emails`. |
+| `builtin_oauth` | `vps-oauth` | Built-in OAuth 2.1 with Google SSO, PKCE `S256`, RFC 7591 DCR, and mandatory `allowed_emails`. |
+| `oauth` | `examples/vps.toml` | External OIDC provider validating RS256 JWTs via JWKS and optional `allowed_emails`. |
+| `bearer` | `vps`, `hybrid` (`examples/hybrid.toml`) | Static Bearer token from `token_env` (`MCPGATE_TOKEN`), compared in constant time. |
+| `none` | `local` (`examples/local.toml`) | No auth; loopback only (`127.0.0.1`, `::1`, `localhost`), rejected with `--tunnel`. |
 
-## CLI reference
+### CLI Reference
 
 | Command | Purpose |
 |---|---|
-| `mcpgate init [--preset local\|vps\|vps-oauth\|hybrid] [--path mcpgate.toml] [--force]` | Write a starter config and print generated credentials once (never saved to disk). |
-| `mcpgate inspect -c <config> [--json]` | Probe routes with `tools/list` and show `ALLOWED`, `BLOCKED`, or `OFFLINE` per tool (`--json` prints the effective config). |
-| `mcpgate serve -c <config> [--tunnel tailscale\|cloudflared]` | Validate config and start the gateway, optionally exposing `server.port` through a tunnel helper. |
+| `mcpgate init [--preset local\|vps\|vps-oauth\|hybrid] [--path mcpgate.toml] [--force]` | Write a starter config and print generated credentials once (never written to disk). |
+| `mcpgate inspect -c <config> [--json]` | Probe routes with `tools/list` and print `ALLOWED`, `BLOCKED`, or `OFFLINE` per tool. |
+| `mcpgate serve -c <config> [--tunnel tailscale\|cloudflared]` | Validate config and start the gateway, optionally exposing `server.port` through a tunnel. |
 
-In `--tunnel` mode, `tailscale` runs `tailscale funnel <port>` and `cloudflared` runs `cloudflared tunnel --url http://127.0.0.1:<port>`. Because `/admin/*` is exposed along with every other route, leave `MCPGATE_ADMIN_TOKEN` unset unless you need it.
+### Runtime Admin API (`/admin/routes`)
 
-## Security highlights
+Enabled only when `MCPGATE_ADMIN_TOKEN` is set (returns `404` otherwise); send `Authorization: Bearer $MCPGATE_ADMIN_TOKEN`. Changes stay in memory and accept `http` and `unix` only (`stdio` is refused).
 
-- **Loopback enforcement**: `auth.mode = "none"` is rejected on non-loopback hosts and whenever `--tunnel` is set.
-- **No secrets in TOML**: Tokens, Google OAuth credentials, and signing secrets are read only from environment variables.
-- **Verified Google SSO**: Enforces PKCE S256, one-time expiring `state` nonces, `email_verified = true`, and case-insensitive `allowed_emails` matching re-checked on every request.
-- **Stateless DCR**: `POST /oauth/register` signs client metadata with a key derived from `MCPGATE_OAUTH_SIGNING_SECRET`. Set `registration_enabled = false` to restrict to a static `client_id`, or set `allowed_redirect_uris` for an exact allow-list.
-- **Host, Origin, and tool policy**: Enforces `Host` and `Origin` checks on every path, blocks denied tools before forwarding, logs structured audit events per request, and compiles with `#![forbid(unsafe_code)]`.
-- **Out of scope**: OIDC token revocation, token-level rate limiting, and TLS termination (use Caddy or a tunnel).
+- `GET /admin/routes` — list active routes and status
+- `POST /admin/routes` — register a route at runtime (`name`, `transport`, `url`/`socket`, optional `allowed_tools`/`denied_tools`)
+- `GET /admin/routes/{name}/health` — check one route's health
+- `DELETE /admin/routes/{name}` — remove a route at runtime
 
-## Docker (optional)
+Note: `--tunnel` exposes `/admin/*` along with every other route; leave `MCPGATE_ADMIN_TOKEN` unset unless needed.
 
-`docker-compose.yml` builds a multi-stage `distroless/cc-debian12:nonroot` image (UID `65532`, read-only root filesystem, no shell), mounts `./mcpgate.toml`, reads `MCPGATE_TOKEN` from the host, and publishes `127.0.0.1:8443`.
+### Docker (optional)
+
+`docker-compose.yml` builds a `distroless/cc-debian12:nonroot` image (UID `65532`, read-only rootfs, no shell), mounts `./mcpgate.toml` read-only, and binds `127.0.0.1:8443`:
 
 ```sh
 mcpgate init --preset vps --path ./mcpgate.toml
@@ -168,14 +154,17 @@ export MCPGATE_TOKEN='<token printed by init>'
 docker compose up --build
 ```
 
-## Development
+### Build from Source & Development
+
+Requires Rust 1.85+.
 
 ```sh
-cargo fmt --all
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo install --path .
+cargo fmt --all && cargo clippy --all-targets -- -D warnings && cargo test
 ```
+
+</details>
 
 ## License
 
-Dual-licensed under the [MIT License](LICENSE) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.
+Dual-licensed under the [MIT License](LICENSE) or [Apache License, Version 2.0](LICENSE-APACHE), at your option.
