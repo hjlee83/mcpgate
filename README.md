@@ -106,6 +106,8 @@ Add or remove `http`/`unix` routes at runtime without restarting via `POST /admi
 - **SSRF & Redirect Protection**: `HttpTransport` blocks 3xx redirects automatically to prevent SSRF and Authorization-header leakage.
 - **Response Size Cap**: Upstream responses are capped at `8 MiB` by default (`DEFAULT_MAX_RESPONSE_BYTES`).
 - **Audit Log Sanitization**: Structured audit JSON escapes control characters and Unicode line/paragraph separators to keep events single-line and neutralize log injection.
+- **Audit Metrics**: Audit events carry `response_bytes`, `is_error`, and `args_hmac` (a truncated HMAC-SHA256 of the tool arguments, never the arguments). Set `MCPGATE_AUDIT_HMAC_KEY` to compare hashes across restarts; otherwise a random key is generated at startup.
+- **Embedded Resource Inlining**: `/mcp` `call_tool` results turn `resource` blocks that carry text into `text` blocks, because some connectors ignore resources. One result inlines up to 64 KiB and announces any truncation. Change the budget with `inline_resource_max_bytes` under `[server]`, or set it to `0` to pass results through unchanged. Direct `/{route}` requests are never rewritten.
 - **Child Process Env Isolation**: `stdio` child processes start with a cleared environment (`env_clear()`), stripping host secret env vars before passing only safe defaults and explicit route env entries.
 - **No Secrets in TOML & Memory Safety**: Credentials are read only from environment variables, and the crate compiles with `#![forbid(unsafe_code)]`.
 

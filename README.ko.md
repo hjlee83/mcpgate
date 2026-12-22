@@ -106,6 +106,8 @@ optional = true
 - **SSRF 및 리다이렉트 차단**: `HttpTransport`가 3xx 리다이렉트를 자동 차단해 SSRF와 Authorization 헤더 유출을 막습니다.
 - **응답 크기 상한**: 업스트림 응답 크기를 기본 `8 MiB`(`DEFAULT_MAX_RESPONSE_BYTES`)로 제한합니다.
 - **감사 로그 이스케이프**: 감사 로그 JSON에서 제어 문자와 Unicode 줄/단락 구분자를 이스케이프해 단일 행 구조를 유지하고 로그 인젝션을 막습니다.
+- **감사 측정 필드**: 감사 이벤트에 `response_bytes`, `is_error`, `args_hmac`(도구 인자의 HMAC-SHA256 앞부분이며 인자 원문은 기록하지 않음)을 기록합니다. 재시작 전후의 해시를 비교하려면 `MCPGATE_AUDIT_HMAC_KEY`를 설정합니다. 설정하지 않으면 시작할 때 난수 키를 만듭니다.
+- **임베디드 리소스 인라인**: resource를 무시하는 커넥터가 있어, `/mcp`의 `call_tool` 결과에서 텍스트를 가진 `resource` 블록을 `text` 블록으로 바꿉니다. 결과 하나당 64KiB까지 인라인하고 잘린 경우 본문에 표시합니다. `[server]`의 `inline_resource_max_bytes`로 상한을 바꾸며, `0`이면 결과를 그대로 전달합니다. `/{route}` 직접 요청은 바꾸지 않습니다.
 - **자식 프로세스 환경 변수 격리**: `stdio` 자식 프로세스를 `env_clear()`로 시작해 호스트 시크릿 환경 변수를 제거하고 기본 필수 값과 라우트에 지정한 값만 전달합니다.
 - **TOML 시크릿 배제 및 메모리 안전성**: 자격 증명은 환경 변수에서만 읽고 크레이트는 `#![forbid(unsafe_code)]`로 빌드합니다.
 

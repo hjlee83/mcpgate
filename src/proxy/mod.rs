@@ -2,6 +2,7 @@
 
 pub mod admin;
 pub mod audit;
+mod inline;
 pub mod meta;
 pub mod router;
 pub mod security;
@@ -14,7 +15,7 @@ use tokio::sync::{Mutex, OnceCell, RwLock, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::auth::{AuthProvider, BearerAuth};
-use crate::config::ServerConfig;
+use crate::config::{DEFAULT_INLINE_RESOURCE_MAX_BYTES, ServerConfig};
 use crate::policy::ToolPolicy;
 use crate::transport::{TransportError, UpstreamTransport};
 
@@ -223,6 +224,8 @@ pub struct ProxyState {
     pub security: RequestSecurityPolicy,
     /// Tool catalog served by the `/mcp` meta tools.
     pub tool_registry: Arc<RwLock<ToolRegistry>>,
+    /// Resource text budget of one `call_tool` result; `0` disables inlining.
+    inline_resource_max_bytes: usize,
     /// Bearer token for `/admin/*`; `None` disables the admin API entirely.
     admin_auth: Option<BearerAuth>,
     health_cache: HealthCache,
@@ -240,6 +243,7 @@ impl ProxyState {
             routes: RwLock::new(routes),
             security: RequestSecurityPolicy::default(),
             tool_registry: Arc::new(RwLock::new(ToolRegistry::new())),
+            inline_resource_max_bytes: DEFAULT_INLINE_RESOURCE_MAX_BYTES,
             admin_auth: None,
             health_cache: HealthCache::new(DEFAULT_HEALTH_CACHE_TTL),
             tool_refresh_lock: Mutex::new(()),
@@ -247,9 +251,10 @@ impl ProxyState {
         }
     }
 
-    /// Derive HTTP `Host` and `Origin` validation rules from `server`.
+    /// Apply `server`: HTTP `Host` and `Origin` rules and resource inlining.
     pub fn with_server_config(mut self, server: &ServerConfig) -> Self {
         self.security = RequestSecurityPolicy::from_server_config(server);
+        self.inline_resource_max_bytes = server.inline_resource_max_bytes;
         self
     }
 

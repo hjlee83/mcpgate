@@ -502,6 +502,7 @@ mod tests {
                 "pinned.internal:9443".to_string(),
             ],
             allowed_origins: Vec::new(),
+            ..ServerConfig::default()
         };
         let policy = RequestSecurityPolicy::from_server_config(&config);
         let uri: Uri = "/echo".parse().unwrap();
@@ -576,6 +577,7 @@ mod tests {
             public_url: Some("https://gateway.example.com/mcp".to_string()),
             allowed_hosts: Vec::new(),
             allowed_origins: vec!["https://app.example.com".to_string()],
+            ..ServerConfig::default()
         };
         let policy = RequestSecurityPolicy::from_server_config(&config);
         let host = ParsedHost {

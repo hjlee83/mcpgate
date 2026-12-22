@@ -56,6 +56,13 @@ fn default_timeout_ms() -> u64 {
     DEFAULT_TIMEOUT_MS
 }
 
+/// Default resource text budget of one `call_tool` result (64 KiB).
+pub const DEFAULT_INLINE_RESOURCE_MAX_BYTES: usize = 64 * 1024;
+
+fn default_inline_resource_max_bytes() -> usize {
+    DEFAULT_INLINE_RESOURCE_MAX_BYTES
+}
+
 fn default_max_response_bytes() -> usize {
     DEFAULT_MAX_RESPONSE_BYTES
 }
@@ -155,6 +162,10 @@ pub struct ServerConfig {
     /// Additional `Origin` header values permitted by the HTTP validation layer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_origins: Vec<String>,
+    /// Embedded `resource.text` bytes that `/mcp` `call_tool` results inline as
+    /// text blocks before truncating. `0` leaves results untouched.
+    #[serde(default = "default_inline_resource_max_bytes")]
+    pub inline_resource_max_bytes: usize,
 }
 
 impl Default for ServerConfig {
@@ -165,6 +176,7 @@ impl Default for ServerConfig {
             public_url: None,
             allowed_hosts: Vec::new(),
             allowed_origins: Vec::new(),
+            inline_resource_max_bytes: default_inline_resource_max_bytes(),
         }
     }
 }

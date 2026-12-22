@@ -2,8 +2,21 @@
 
 use std::borrow::Cow;
 use std::fmt::Write;
+use std::sync::OnceLock;
 
-use serde::Serialize;
+use ring::hmac;
+use ring::rand::SystemRandom;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json, value::RawValue};
+
+use crate::transport::JsonRpcResponse;
+
+/// Environment variable holding the key for `args_hmac`. When unset, a random
+/// key is generated per process, so hashes only compare within one run.
+pub const AUDIT_HMAC_KEY_ENV: &str = "MCPGATE_AUDIT_HMAC_KEY";
+
+/// Bytes of the HMAC tag kept in `args_hmac` (16 hex characters).
+const ARGS_HMAC_BYTES: usize = 8;
 
 /// A single proxy decision, emitted as a structured tracing event.
 #[derive(Debug, Clone, Serialize)]
@@ -23,6 +36,15 @@ pub struct AuditEvent {
     pub status: u16,
     /// End-to-end latency in milliseconds.
     pub latency_ms: u64,
+    /// Size of the JSON-RPC response body returned to the caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_bytes: Option<u64>,
+    /// Whether the response is a JSON-RPC error or an MCP `isError` result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_error: Option<bool>,
+    /// Truncated keyed hash of the tool arguments, never the arguments themselves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args_hmac: Option<String>,
 }
 
 impl AuditEvent {
@@ -40,6 +62,9 @@ impl AuditEvent {
             decision: "allow",
             status: 200,
             latency_ms: 0,
+            response_bytes: None,
+            is_error: None,
+            args_hmac: None,
         }
     }
 
@@ -67,6 +92,19 @@ impl AuditEvent {
         self
     }
 
+    /// Record the size and error state of the response.
+    pub fn with_response(mut self, bytes: usize, is_error: bool) -> Self {
+        self.response_bytes = Some(bytes as u64);
+        self.is_error = Some(is_error);
+        self
+    }
+
+    /// Record the keyed hash of the tool arguments, see [`args_hmac`].
+    pub fn with_args_hmac(mut self, args_hmac: Option<String>) -> Self {
+        self.args_hmac = args_hmac;
+        self
+    }
+
     /// Emit the event as a structured JSON `tracing::info!` record.
     pub fn emit(&self) {
         if !tracing::enabled!(target: "mcpgate::audit", tracing::Level::INFO) {
@@ -91,9 +129,73 @@ impl AuditEvent {
             decision = self.decision,
             status = self.status,
             latency_ms = self.latency_ms,
+            response_bytes = self.response_bytes,
+            is_error = self.is_error,
+            args_hmac = self.args_hmac.as_deref(),
             "audit event"
         );
     }
+}
+
+/// Hash tool arguments for duplicate measurement. Object keys are sorted, so
+/// key order does not change the result; absent arguments count as `{}`.
+pub fn args_hmac(arguments: Option<&Value>) -> Option<String> {
+    static KEY: OnceLock<Option<hmac::Key>> = OnceLock::new();
+    let key = KEY
+        .get_or_init(|| {
+            match std::env::var_os(AUDIT_HMAC_KEY_ENV).filter(|value| !value.is_empty()) {
+                Some(value) => Some(hmac::Key::new(hmac::HMAC_SHA256, value.as_encoded_bytes())),
+                None => hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new()).ok(),
+            }
+        })
+        .as_ref()?;
+    keyed_hash(key, arguments)
+}
+
+fn keyed_hash(key: &hmac::Key, arguments: Option<&Value>) -> Option<String> {
+    let empty = json!({});
+    // `serde_json::Map` is ordered by key, so this serialization is canonical.
+    let canonical = serde_json::to_vec(arguments.unwrap_or(&empty)).ok()?;
+    let tag = hmac::sign(key, &canonical);
+    Some(
+        tag.as_ref()[..ARGS_HMAC_BYTES]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
+}
+
+/// Whether a tool result reports failure through MCP's `isError` flag.
+fn result_is_error(result: &Value) -> bool {
+    result.get("isError").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether `response` is a JSON-RPC error or an MCP error result.
+pub(crate) fn response_is_error(response: &JsonRpcResponse) -> bool {
+    response.error.is_some() || response.result.as_ref().is_some_and(result_is_error)
+}
+
+/// [`response_is_error`] for an unparsed upstream body, without materializing it.
+pub(crate) fn raw_response_is_error(body: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Envelope<'a> {
+        error: Option<serde::de::IgnoredAny>,
+        #[serde(borrow)]
+        result: Option<&'a RawValue>,
+    }
+    #[derive(Deserialize)]
+    struct Outcome {
+        #[serde(rename = "isError")]
+        is_error: Option<Value>,
+    }
+
+    serde_json::from_slice::<Envelope<'_>>(body).is_ok_and(|envelope| {
+        envelope.error.is_some()
+            || envelope.result.is_some_and(|result| {
+                serde_json::from_str::<Outcome>(result.get())
+                    .is_ok_and(|outcome| outcome.is_error == Some(Value::Bool(true)))
+            })
+    })
 }
 
 fn needs_log_escape(ch: char) -> bool {
@@ -364,6 +466,41 @@ mod tests {
         );
         assert!(line.contains("status=200"), "missing status: {line}");
         assert!(line.contains("latency_ms=42"), "missing latency_ms: {line}");
+    }
+
+    #[test]
+    fn args_hmac_is_keyed_canonical_and_opaque() {
+        let key = hmac::Key::new(hmac::HMAC_SHA256, b"test-key");
+        let other = hmac::Key::new(hmac::HMAC_SHA256, b"other-key");
+        let first: Value = serde_json::from_str(r#"{"a":"s3cret","b":{"d":1,"c":2}}"#).unwrap();
+        let reordered: Value = serde_json::from_str(r#"{"b":{"c":2,"d":1},"a":"s3cret"}"#).unwrap();
+
+        let hash = keyed_hash(&key, Some(&first)).unwrap();
+        assert_eq!(hash.len(), 16);
+        assert!(hash.chars().all(|ch| ch.is_ascii_hexdigit()));
+        assert_eq!(keyed_hash(&key, Some(&reordered)).unwrap(), hash);
+        assert_ne!(keyed_hash(&other, Some(&first)).unwrap(), hash);
+        assert_eq!(keyed_hash(&key, None), keyed_hash(&key, Some(&json!({}))));
+
+        let event = AuditEvent::new("github", "alice@example.com", "tools/call")
+            .with_args_hmac(Some(hash.clone()))
+            .with_response(12, true);
+        let line = capture_audit_emit(&event);
+        assert!(line.contains(&format!(r#""args_hmac":"{hash}""#)), "{line}");
+        assert!(
+            line.contains(r#""response_bytes":12,"is_error":true"#),
+            "{line}"
+        );
+        assert!(!line.contains("s3cret"), "{line}");
+    }
+
+    #[test]
+    fn raw_response_is_error_detects_both_error_shapes() {
+        assert!(raw_response_is_error(br#"{"error":{"code":-1}}"#));
+        assert!(raw_response_is_error(br#"{"result":{"isError":true}}"#));
+        assert!(!raw_response_is_error(br#"{"result":{"isError":false}}"#));
+        assert!(!raw_response_is_error(br#"{"error":null,"result":"ok"}"#));
+        assert!(!raw_response_is_error(b""));
     }
 
     #[test]

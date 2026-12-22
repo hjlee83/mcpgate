@@ -13,12 +13,15 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::auth::{AuthError, Principal};
 use crate::policy::{
     self, INVALID_PARAMS_CODE, TOOL_NOT_PERMITTED_CODE, TOOL_NOT_PERMITTED_MESSAGE,
 };
+use crate::proxy::audit::{args_hmac, raw_response_is_error, response_is_error};
+use crate::proxy::inline::inline_text_resources;
 use crate::proxy::meta::{self, CALL_TOOL, MCP_ROUTE_NAME, SEARCH_TOOLS};
 use crate::proxy::{AuditEvent, ProxyState, RequestSecurityPolicy, admin};
 use crate::transport::{
@@ -175,7 +178,7 @@ async fn proxy_request(
         return error_response(StatusCode::NOT_FOUND, -32001, "unknown route");
     };
 
-    let (method, tool_name) = {
+    let (method, tool_name, call_args_hmac) = {
         let request: RawJsonRpcRequest<'_> = match serde_json::from_slice(&body) {
             Ok(request) => request,
             Err(error) => {
@@ -194,71 +197,110 @@ async fn proxy_request(
 
         let check = policy::check_raw_request(&request, route.policy.as_ref());
         let method = request.method.into_owned();
+        let call_args_hmac = (method == "tools/call")
+            .then(|| args_hmac(raw_call_arguments(&body).as_ref()))
+            .flatten();
         let tool_name = match check {
             Ok(tool_name) => tool_name,
             Err((denied_tool, policy_error)) => {
-                AuditEvent::new(route_name, principal.subject, method)
+                let event = AuditEvent::new(route_name, principal.subject, method)
                     .with_tool_name(denied_tool)
-                    .with_decision("deny")
-                    .with_status(StatusCode::OK.as_u16())
-                    .with_latency_ms(latency_ms())
-                    .emit();
-                return Json(*policy_error).into_response();
+                    .with_args_hmac(call_args_hmac)
+                    .with_decision("deny");
+                return audited_response(event, StatusCode::OK, &policy_error, started);
             }
         };
 
-        (method, tool_name)
+        (method, tool_name, call_args_hmac)
     };
 
     let raw_response = match route.transport.send_raw(body).await {
         Ok(response) => response,
         Err(error) => {
             let (status, message) = transport_error(&error);
-            AuditEvent::new(route_name, principal.subject, method)
+            let event = AuditEvent::new(route_name, principal.subject, method)
                 .with_tool_name(tool_name)
-                .with_decision("allow")
-                .with_status(status.as_u16())
-                .with_latency_ms(latency_ms())
-                .emit();
-            return error_response(status, -32000, &message);
+                .with_args_hmac(call_args_hmac);
+            let body = JsonRpcResponse::error(None, -32000, message);
+            return audited_response(event, status, &body, started);
         }
     };
 
-    let http_response = if method == "tools/list" {
-        let is_error = serde_json::from_slice::<RawJsonRpcResponse<'_>>(&raw_response)
+    let event = AuditEvent::new(route_name, principal.subject, method.clone())
+        .with_tool_name(tool_name)
+        .with_args_hmac(call_args_hmac);
+    let mut is_error = raw_response_is_error(&raw_response);
+    let mut body = raw_response;
+
+    if method == "tools/list" {
+        let has_error = serde_json::from_slice::<RawJsonRpcResponse<'_>>(&body)
             .is_ok_and(|envelope| envelope.error.is_some());
-        if is_error {
-            raw_json_response(raw_response)
-        } else {
-            match serde_json::from_slice::<JsonRpcResponse>(&raw_response) {
-                Ok(response) => {
-                    let filtered =
-                        policy::filter_response(&method, response, route.policy.as_ref());
-                    Json(filtered).into_response()
-                }
+        if !has_error {
+            let filtered = serde_json::from_slice::<JsonRpcResponse>(&body).and_then(|response| {
+                serde_json::to_vec(&policy::filter_response(
+                    &method,
+                    response,
+                    route.policy.as_ref(),
+                ))
+            });
+            match filtered {
+                Ok(filtered) => body = filtered.into(),
                 Err(error) => {
                     let message = format!("invalid upstream response: {error}");
-                    AuditEvent::new(route_name, principal.subject, method)
-                        .with_tool_name(tool_name)
-                        .with_decision("allow")
-                        .with_status(StatusCode::BAD_GATEWAY.as_u16())
-                        .with_latency_ms(latency_ms())
-                        .emit();
-                    return error_response(StatusCode::BAD_GATEWAY, -32000, &message);
+                    let body = JsonRpcResponse::error(None, -32000, message);
+                    return audited_response(event, StatusCode::BAD_GATEWAY, &body, started);
                 }
             }
+            is_error = false;
         }
-    } else {
-        raw_json_response(raw_response)
-    };
+    }
 
-    AuditEvent::new(route_name, principal.subject, method)
-        .with_tool_name(tool_name)
+    event
         .with_status(StatusCode::OK.as_u16())
+        .with_response(body.len(), is_error)
         .with_latency_ms(latency_ms())
         .emit();
 
-    http_response
+    raw_json_response(body)
+}
+
+/// The `params.arguments` of a `tools/call` body.
+fn raw_call_arguments(body: &[u8]) -> Option<Value> {
+    #[derive(Deserialize)]
+    struct Call {
+        params: Option<Params>,
+    }
+    #[derive(Deserialize)]
+    struct Params {
+        arguments: Option<Value>,
+    }
+
+    serde_json::from_slice::<Call>(body).ok()?.params?.arguments
+}
+
+/// Emit `event` with the outcome of `body`, then send it with `status`.
+fn audited_response(
+    event: AuditEvent,
+    status: StatusCode,
+    body: &JsonRpcResponse,
+    started: Instant,
+) -> Response {
+    let bytes = match serde_json::to_vec(body) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::error!(%error, "failed to serialize JSON-RPC response");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    event
+        .with_status(status.as_u16())
+        .with_response(bytes.len(), response_is_error(body))
+        .with_latency_ms(elapsed_ms(started))
+        .emit();
+
+    let mut response = raw_json_response(bytes.into());
+    *response.status_mut() = status;
+    response
 }
 
 /// Serve `POST /mcp`, the single connector whose methods the gateway answers itself.
@@ -312,12 +354,8 @@ async fn mcp_request(
         _ => JsonRpcResponse::error(Some(id), METHOD_NOT_FOUND_CODE, "method not found"),
     };
 
-    AuditEvent::new(MCP_ROUTE_NAME, principal.subject, request.method)
-        .with_status(StatusCode::OK.as_u16())
-        .with_latency_ms(elapsed_ms(started))
-        .emit();
-
-    Json(response).into_response()
+    let event = AuditEvent::new(MCP_ROUTE_NAME, principal.subject, request.method);
+    audited_response(event, StatusCode::OK, &response, started)
 }
 
 /// Answer `initialize`, echoing the client's protocol version.
@@ -371,13 +409,10 @@ async fn call_meta_tool(
         ),
     };
 
-    AuditEvent::new(MCP_ROUTE_NAME, subject, "tools/call")
+    let event = AuditEvent::new(MCP_ROUTE_NAME, subject, "tools/call")
         .with_tool_name(name.map(str::to_string))
-        .with_status(StatusCode::OK.as_u16())
-        .with_latency_ms(elapsed_ms(started))
-        .emit();
-
-    Json(response).into_response()
+        .with_args_hmac(args_hmac(Some(&arguments)));
+    audited_response(event, StatusCode::OK, &response, started)
 }
 
 /// Forward `call_tool` to the owning route after the policy and catalog checks.
@@ -398,61 +433,47 @@ async fn call_tool(
         Err(message) => return Json(rpc_result(id, Err(message))).into_response(),
     };
 
+    // Audited against the route that owns the tool.
+    let event = AuditEvent::new(&service, subject, "tools/call")
+        .with_tool_name(Some(tool.clone()))
+        .with_args_hmac(args_hmac(Some(&arguments)));
+    let deny = |event: AuditEvent, body: JsonRpcResponse| {
+        audited_response(event.with_decision("deny"), StatusCode::OK, &body, started)
+    };
+
     let Some(route) = state.route(&service).await else {
-        emit_call_audit(&service, subject, &tool, "deny", StatusCode::OK, started);
-        return Json(rpc_result(id, Err("unknown service in `tool_name`"))).into_response();
+        return deny(event, rpc_result(id, Err("unknown service in `tool_name`")));
     };
 
     // Checked again here, not only at catalog load, so a denied tool never reaches the upstream.
     if !route.policy.is_allowed(&tool) {
-        emit_call_audit(&service, subject, &tool, "deny", StatusCode::OK, started);
-        return Json(JsonRpcResponse::error(
+        let body = JsonRpcResponse::error(
             Some(id),
             TOOL_NOT_PERMITTED_CODE,
             TOOL_NOT_PERMITTED_MESSAGE,
-        ))
-        .into_response();
+        );
+        return deny(event, body);
     }
 
     if !state.tool_registry.read().await.contains(&qualified) {
-        emit_call_audit(&service, subject, &tool, "deny", StatusCode::OK, started);
-        return Json(rpc_result(id, Err("unknown tool"))).into_response();
+        return deny(event, rpc_result(id, Err("unknown tool")));
     }
 
     let forwarded = JsonRpcRequest::new(id.clone(), "tools/call")
         .with_params(json!({"name": tool, "arguments": arguments}));
-    match route.transport.send(forwarded).await {
-        Ok(response) => {
-            emit_call_audit(&service, subject, &tool, "allow", StatusCode::OK, started);
-            Json(response).into_response()
+    let (status, body) = match route.transport.send(forwarded).await {
+        Ok(mut response) => {
+            if let Some(result) = response.result.as_mut() {
+                inline_text_resources(result, state.inline_resource_max_bytes);
+            }
+            (StatusCode::OK, response)
         }
         Err(error) => {
             let (status, message) = transport_error(&error);
-            emit_call_audit(&service, subject, &tool, "allow", status, started);
-            (
-                status,
-                Json(JsonRpcResponse::error(Some(id), -32000, message)),
-            )
-                .into_response()
+            (status, JsonRpcResponse::error(Some(id), -32000, message))
         }
-    }
-}
-
-/// Audit one `call_tool` decision against the route that owns the tool.
-fn emit_call_audit(
-    route: &str,
-    subject: String,
-    tool: &str,
-    decision: &'static str,
-    status: StatusCode,
-    started: Instant,
-) {
-    AuditEvent::new(route, subject, "tools/call")
-        .with_tool_name(Some(tool.to_string()))
-        .with_decision(decision)
-        .with_status(status.as_u16())
-        .with_latency_ms(elapsed_ms(started))
-        .emit();
+    };
+    audited_response(event, status, &body, started)
 }
 
 /// Build a JSON-RPC reply, mapping a meta tool's argument error to `-32602`.
