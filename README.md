@@ -2,7 +2,7 @@
 
 **English** | [한국어](README.ko.md)
 
-Connect all your MCP servers (GitHub, local PC, VPS, internal HTTP/Unix tools) to Gemini or Claude through **one HTTPS endpoint (`/mcp`)** with **1-click Google login**.
+Connect all your MCP servers (GitHub, local PC, VPS, internal HTTP/Unix tools) to **Gemini Custom Connectors (`gemini.google.com`)** through **one HTTPS endpoint (`/mcp`)** with **1-click Google login**.
 
 ![mcpgate overview](docs/assets/mcpgate-overview.png)
 
@@ -10,14 +10,14 @@ Connect all your MCP servers (GitHub, local PC, VPS, internal HTTP/Unix tools) t
 
 | Benefit | How it works |
 |---|---|
-| **Fixed 2-Tool Token Budget** | No matter how many MCP servers or dozens of tools you connect, `/mcp` exposes only `search_tools` and `call_tool` to the AI client — keeping tool-schema token overhead tiny and constant. |
+| **Fixed 2-Tool Token Budget** | No matter how many MCP servers or dozens of tools you connect, `/mcp` exposes only `search_tools` and `call_tool` to Gemini — keeping tool-schema token overhead tiny and constant. |
 | **Speed (Rust Single Binary)** | No Docker or Node/Python runtime required. Raw JSON passthrough, shared HTTP connection pooling, and precomputed prefix search add minimal overhead. |
 | **Scalability & Isolation** | Mix `http`, `unix`, and local `stdio` servers behind one URL, add or remove routes at runtime via `POST /admin/routes` without restarting, and isolate failing upstreams as `degraded` without taking down the rest. |
 | **Security by Default** | Google SSO with mandatory `allowed_emails`, stateless DCR with PKCE `S256`, per-route `allowed_tools`/`denied_tools` filtering, and `#![forbid(unsafe_code)]`. |
 
 ## 1-Prompt Setup with Your AI Agent (Recommended)
 
-Paste this prompt into **Claude Code**, **Gemini CLI**, or **Antigravity**:
+Paste this prompt into **your AI coding agent (such as Gemini CLI)**:
 
 ```text
 Read https://raw.githubusercontent.com/hjlee83/mcpgate/main/docs/SETUP_FOR_AGENT.md and set up mcpgate on this machine with Google SSO.
@@ -28,7 +28,7 @@ The agent installs the single binary, configures `mcpgate.toml`, stores credenti
 **All you do manually:**
 
 1. Paste that 1 Redirect URI into **Google Cloud Console**.
-2. Enter `https://<your-domain>/mcp` in **Gemini** or **Claude**.
+2. Enter `https://<your-domain>/mcp` in **Gemini Custom Connectors** (`gemini.google.com`).
 
 ## Manual Setup (4 Steps)
 
@@ -63,9 +63,9 @@ The agent installs the single binary, configures `mcpgate.toml`, stores credenti
    mcpgate serve -c mcpgate.toml
    ```
 
-4. **Connect from Gemini or Claude**:
+4. **Connect from Gemini (`gemini.google.com`)**:
 
-   Add `https://<your-domain>/mcp` as a custom MCP connector (no Client ID or Secret needed thanks to DCR) and sign in with Google.
+   Add `https://<your-domain>/mcp` as a Gemini Custom Connector (no Client ID or Secret needed thanks to DCR) and sign in with Google.
 
 ## Adding MCP Servers
 
@@ -115,6 +115,8 @@ Out of scope: TLS termination (use Caddy or a tunnel) and token-level rate limit
 
 <details>
 <summary>Other Auth Modes, CLI Reference & Optional Docker</summary>
+
+Note: `mcpgate` implements standard MCP Streamable HTTP with OAuth 2.1; setup guides target Gemini Custom Connectors (`gemini.google.com`).
 
 ### Auth Modes
 

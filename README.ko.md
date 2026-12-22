@@ -2,7 +2,7 @@
 
 [English](README.md) | **한국어**
 
-GitHub, 로컬 PC, VPS, 내부 HTTP/Unix 도구의 MCP 서버를 **단일 HTTPS 엔드포인트(`/mcp`)**로 묶어 Gemini나 Claude에 **Google 로그인 한 번**으로 연결하는 게이트웨이입니다.
+GitHub, 로컬 PC, VPS, 내부 HTTP/Unix 도구의 MCP 서버를 **단일 HTTPS 엔드포인트(`/mcp`)**로 묶어 **Gemini Custom Connectors(`gemini.google.com`)**에 **Google 로그인 한 번**으로 연결하는 게이트웨이입니다.
 
 ![mcpgate overview](docs/assets/mcpgate-overview.png)
 
@@ -10,14 +10,14 @@ GitHub, 로컬 PC, VPS, 내부 HTTP/Unix 도구의 MCP 서버를 **단일 HTTPS 
 
 | 장점 | 동작 방식 |
 |---|---|
-| **고정 2-도구 토큰 예산** | 수십 개 MCP 서버와 도구를 연결해도 AI 클라이언트에는 `search_tools`와 `call_tool` 두 도구만 노출합니다. 도구 스키마 토큰 비용이 작고 일정합니다. |
+| **고정 2-도구 토큰 예산** | 수십 개 MCP 서버와 도구를 연결해도 Gemini에는 `search_tools`와 `call_tool` 두 도구만 노출합니다. 도구 스키마 토큰 비용이 작고 일정합니다. |
 | **빠른 단일 Rust 바이너리** | Docker나 Node/Python 런타임이 필요 없습니다. Raw JSON 패스스루, 공용 HTTP 커넥션 풀, 사전 계산된 prefix 검색으로 오버헤드를 최소화합니다. |
 | **확장성과 장애 격리** | `http`, `unix`, 로컬 `stdio` 서버를 URL 하나로 묶고 재시작 없이 `POST /admin/routes`로 라우트를 추가하거나 제거합니다. 장애가 발생한 업스트림은 `degraded`로 격리되어 다른 서버에 영향을 주지 않습니다. |
 | **기본 내장 보안** | Google SSO와 필수 `allowed_emails`, stateless DCR과 PKCE `S256`, 라우트별 `allowed_tools`/`denied_tools` 필터링, `#![forbid(unsafe_code)]`를 기본 적용합니다. |
 
 ## AI 에이전트 1-프롬프트 설정 (권장)
 
-아래 프롬프트를 **Claude Code**, **Gemini CLI**, **Antigravity**에 그대로 붙여 넣으십시오.
+아래 프롬프트를 **사용 중인 AI 코딩 에이전트(예: Gemini CLI)**에 그대로 붙여 넣으십시오.
 
 ```text
 Read https://raw.githubusercontent.com/hjlee83/mcpgate/main/docs/SETUP_FOR_AGENT.md and set up mcpgate on this machine with Google SSO.
@@ -28,7 +28,7 @@ Read https://raw.githubusercontent.com/hjlee83/mcpgate/main/docs/SETUP_FOR_AGENT
 **직접 할 작업은 두 가지뿐입니다.**
 
 1. 출력된 Redirect URI 1개를 **Google Cloud Console**에 붙여 넣습니다.
-2. **Gemini** 또는 **Claude**에 `https://<your-domain>/mcp`를 입력합니다.
+2. **Gemini Custom Connectors**(`gemini.google.com`)에 `https://<your-domain>/mcp`를 입력합니다.
 
 ## 수동 설정 (4단계)
 
@@ -63,9 +63,9 @@ Read https://raw.githubusercontent.com/hjlee83/mcpgate/main/docs/SETUP_FOR_AGENT
    mcpgate serve -c mcpgate.toml
    ```
 
-4. **Gemini 또는 Claude 연결**:
+4. **Gemini(`gemini.google.com`) 연결**:
 
-   커스텀 MCP 커넥터에 `https://<your-domain>/mcp`를 등록합니다. DCR 덕분에 Client ID나 Secret을 입력하지 않아도 되며 Google 계정으로 로그인하면 바로 연결됩니다.
+   Gemini Custom Connectors에 `https://<your-domain>/mcp`를 등록합니다. DCR 덕분에 Client ID나 Secret을 입력하지 않아도 되며 Google 계정으로 로그인하면 바로 연결됩니다.
 
 ## MCP 서버 추가
 
@@ -115,6 +115,8 @@ optional = true
 
 <details>
 <summary>기타 인증 모드, CLI 레퍼런스 및 선택적 Docker</summary>
+
+참고: 표준 MCP Streamable HTTP와 OAuth 2.1을 구현하며 설정 안내는 Gemini Custom Connectors(`gemini.google.com`)를 기준으로 작성했습니다.
 
 ### 인증 모드
 
