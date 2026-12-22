@@ -261,6 +261,7 @@ async fn public_url_and_explicit_allowlists_permit_reverse_proxy_traffic() {
         public_url: Some("https://gateway.example.com".to_string()),
         allowed_hosts: vec!["alt.example.com".to_string()],
         allowed_origins: vec!["https://console.example.com".to_string()],
+        ..ServerConfig::default()
     };
     let (base, _port) = spawn_gateway(&upstream, server).await;
     let client = reqwest::Client::new();

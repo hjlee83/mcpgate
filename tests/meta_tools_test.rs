@@ -129,6 +129,56 @@ async fn spawn_fleet() -> (String, Arc<Mutex<Vec<Value>>>) {
     (gateway, alpha_calls)
 }
 
+#[tokio::test]
+async fn call_tool_inlines_text_resources_but_direct_route_does_not() {
+    let resource = json!({"type": "resource", "resource": {"uri": "repo://a", "text": "body"}});
+    let upstream = Router::new().route(
+        "/mcp",
+        post({
+            let resource = resource.clone();
+            move |Json(request): Json<Value>| async move {
+                let result = if request["method"] == "tools/list" {
+                    json!({"tools": [{"name": "get"}]})
+                } else {
+                    json!({"content": [resource]})
+                };
+                Json(json!({"jsonrpc": "2.0", "id": request["id"], "result": result}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, upstream).await.unwrap();
+    });
+    let gateway = spawn_gateway(
+        Arc::new(BearerAuth::new("secret")),
+        vec![http_route("repo", &url, None)],
+    )
+    .await;
+
+    let call = |path: &str, params: Value| {
+        let request = reqwest::Client::new()
+            .post(format!("{gateway}/{path}"))
+            .bearer_auth("secret")
+            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}));
+        async move { request.send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+
+    let meta = call(
+        "mcp",
+        json!({"name": "call_tool", "arguments": {"tool_name": "repo__get", "arguments": {}}}),
+    )
+    .await;
+    assert_eq!(
+        meta["result"]["content"][0],
+        json!({"type": "text", "text": "[resource uri=repo://a]\nbody"})
+    );
+
+    let direct = call("repo", json!({"name": "get", "arguments": {}})).await;
+    assert_eq!(direct["result"]["content"][0], resource);
+}
+
 async fn post_mcp(gateway: &str, token: Option<&str>, body: Value) -> reqwest::Response {
     let mut request = reqwest::Client::new()
         .post(format!("{gateway}/mcp"))

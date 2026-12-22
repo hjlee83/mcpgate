@@ -296,6 +296,7 @@ async fn spawn_gateway_with_provider(
         public_url: Some(public_url),
         allowed_hosts: Vec::new(),
         allowed_origins: Vec::new(),
+        ..ServerConfig::default()
     };
     let state = Arc::new(ProxyState::new(Arc::new(provider), registry).with_server_config(&server));
     let app = build_router(state);
