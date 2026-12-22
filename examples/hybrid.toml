@@ -1,0 +1,29 @@
+# Scenario 3: hybrid, local files plus a remote upstream.
+#
+# Loopback listener with Bearer authentication. Both routes are optional, so
+# the gateway keeps serving when one upstream is down.
+# Export the token printed by `mcpgate init --preset hybrid` as MCPGATE_TOKEN.
+# Run with: mcpgate serve -c examples/hybrid.toml
+
+[server]
+host = "127.0.0.1"
+port = 8787
+public_url = "https://hybrid.example.com"
+
+[auth]
+mode = "bearer"
+token_env = "MCPGATE_TOKEN"
+
+[routes.local_fs]
+transport = "unix"
+socket = "/run/mcpgate/files.sock"
+path = "/mcp"
+allowed_tools = ["read_*", "list_*"]
+denied_tools = ["write_*"]
+optional = true
+
+[routes.remote]
+transport = "http"
+url = "https://remote.example.com/mcp"
+timeout_ms = 45000
+optional = true

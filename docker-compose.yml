@@ -1,0 +1,28 @@
+# Run mcpgate in a hardened container.
+#
+#   mcpgate init --preset vps --path ./mcpgate.toml   # prints a Bearer token
+#   export MCPGATE_TOKEN=<token printed above>
+#   docker compose up --build
+#
+# The token is read from the host environment and never written into this file
+# or the image.
+
+services:
+  mcpgate:
+    build:
+      context: .
+    image: mcpgate:0.1.0
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      MCPGATE_TOKEN: ${MCPGATE_TOKEN:?set MCPGATE_TOKEN to the Bearer token printed by mcpgate init}
+    volumes:
+      - ./mcpgate.toml:/etc/mcpgate/mcpgate.toml:ro
+    ports:
+      # Bind to loopback on the host; put a TLS proxy or tunnel in front of it.
+      - "127.0.0.1:8443:8443"

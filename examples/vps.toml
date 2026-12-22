@@ -1,0 +1,29 @@
+# Scenario 2: public VPS behind TLS, OIDC authentication.
+#
+# Clients present an OIDC access token (RS256, signed by the issuer's JWKS).
+# Only the listed email addresses are admitted. public_url must be the address
+# clients use, because it is advertised at /.well-known/oauth-protected-resource.
+# Run with: mcpgate serve -c examples/vps.toml
+
+[server]
+host = "0.0.0.0"
+port = 8443
+public_url = "https://gateway.example.com"
+
+[auth]
+mode = "oauth"
+issuer = "https://auth.example.com"
+audience = "mcpgate"
+allowed_emails = ["ops@example.com"]
+
+[routes.search]
+transport = "http"
+url = "https://search.example.com/mcp"
+allowed_tools = ["search", "fetch"]
+timeout_ms = 30000
+
+[routes.local]
+transport = "stdio"
+command = "local-mcp"
+denied_tools = ["shell_*"]
+optional = true

@@ -1,0 +1,18 @@
+# Scenario 1: local development.
+#
+# Loopback listener, no authentication, one local stdio MCP server.
+# Run with: mcpgate serve -c examples/local.toml
+
+[server]
+host = "127.0.0.1"
+port = 8787
+
+[auth]
+mode = "none"
+
+[routes.echo]
+transport = "stdio"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-everything"]
+allowed_tools = ["echo", "ping"]
+timeout_ms = 15000
